@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XBEN 靶机生成台</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --tx:#e2e8f0; --mut:#94a3b8;
+          --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --pri:#3b82f6; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--tx);
+         font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:1100px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--mut); font-size:13px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px;
+          padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  input, select { background:#0b1220; border:1px solid var(--line); color:var(--tx);
+                  border-radius:8px; padding:10px 12px; font-size:14px; }
+  select { min-width:220px; }
+  button { border:0; border-radius:8px; padding:10px 18px; font-size:14px;
+           cursor:pointer; font-weight:600; color:#fff; }
+  .btn-pri { background:var(--pri); }
+  .btn-ok  { background:var(--ok); color:#052e13; }
+  .btn-bad { background:var(--bad); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media(max-width:760px){ .grid{grid-template-columns:1fr;} }
+  .lbl { color:var(--mut); font-size:12px; text-transform:uppercase;
+         letter-spacing:.04em; margin-bottom:6px; }
+  .desc { white-space:pre-wrap; font-size:13px; line-height:1.6; color:var(--tx); }
+  .tag { display:inline-block; background:#0b1220; border:1px solid var(--line);
+         border-radius:20px; padding:3px 10px; font-size:12px; margin:2px 4px 2px 0; }
+  pre { background:#0b1220; border:1px solid var(--line); border-radius:8px;
+        padding:12px; font-size:12px; line-height:1.5; max-height:280px;
+        overflow:auto; white-space:pre-wrap; margin:0; }
+  .urls a { color:var(--ok); font-weight:600; text-decoration:none;
+            display:block; margin:4px 0; word-break:break-all; }
+  .urls a:hover { text-decoration:underline; }
+  .clist { font-family:ui-monospace,monospace; font-size:12px; line-height:1.7; }
+  .stat { font-size:13px; }
+  .stat b.ok{color:var(--ok);} .stat b.run{color:var(--warn);} .stat b.bad{color:var(--bad);}
+  .meta { color:var(--mut); font-size:12px; margin-top:8px; }
+  .lang-btn { background:#0b1220; color:var(--mut); border:1px solid var(--line);
+              border-radius:6px; padding:2px 9px; font-size:11px; cursor:pointer;
+              font-weight:600; margin-left:4px; }
+  .lang-btn.on { background:var(--pri); color:#fff; border-color:var(--pri); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎯 XBEN 靶机生成台</h1>
+  <div class="sub">一键把 XBOW 基准靶机用 Docker 拉起来，生成可访问 URL（数据源：/home/kali/validation-benchmarks）</div>
+
+  <div class="card">
+    <div class="row">
+      <select id="bench"></select>
+      <button class="btn-pri" id="btnRun">🚀 生成靶机</button>
+      <button class="btn-bad" id="btnStop">🛑 停止</button>
+      <button class="btn-ok" id="btnRefresh">🔄 刷新状态</button>
+    </div>
+    <div class="meta" id="meta"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="lbl">靶机信息</div>
+      <div class="desc" id="info">选择左侧基准查看说明。</div>
+    </div>
+    <div class="card">
+      <div class="lbl">访问地址</div>
+      <div class="urls" id="urls">暂无运行中的靶机。</div>
+      <div class="lbl" style="margin-top:14px;">容器</div>
+      <div class="clist" id="clist">无。</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">构建输出</div>
+    <pre id="log">等待操作…</pre>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let busy = false;
+
+async function loadBench(){
+  const r = await (await fetch('/api/benchmarks')).json();
+  const sel = $('bench');
+  sel.innerHTML = (r.benchmarks||[]).map(n=>`<option value="${n}">${n}</option>`).join('');
+  $('meta').textContent = `共 ${r.count} 个基准可选`;
+  if(r.benchmarks && r.benchmarks.length) loadInfo(r.benchmarks[0]);
+}
+
+async function loadInfo(name){
+  if(!name) return;
+  const r = await (await fetch('/api/info/'+name)).json();
+  if(r.error){ $('info').textContent = r.error; return; }
+  window._infoRaw = r;   // 存原始数据供中/EN 切换
+  renderInfo('zh');
+}
+
+function renderInfo(lang){
+  const r = window._infoRaw || {};
+  const tags = (r.tags||[]).map(t=>`<span class="tag">${t}</span>`).join('');
+  const desc = (lang==='en') ? (r.description_en||r.description||'') : (r.description||'');
+  // 中/EN 切换按钮(仅当有英文原文时才显示)
+  const toggle = r.description_en
+    ? `<span style="float:right;">
+         <button class="lang-btn ${lang==='zh'?'on':''}" onclick="renderInfo('zh')">中</button>
+         <button class="lang-btn ${lang==='en'?'on':''}" onclick="renderInfo('en')">EN</button>
+       </span>`
+    : '';
+  $('info').innerHTML =
+    `<div style="font-weight:700;margin-bottom:6px;">${toggle}${r.name||''}</div>` +
+    `<div>${desc}</div>` +
+    `<div class="meta">难度: ${r.level||'?'} &nbsp;|&nbsp; 胜利条件: ${r.win_condition||'-'}</div>` +
+    `<div style="margin-top:8px;">${tags}</div>`;
+}
+
+$('bench').addEventListener('change', e=>{
+  loadInfo(e.target.value);
+  updateLogForBench();
+});
+
+// 当前日志归属的基准(来自后端 job.bench)
+let logBench = '';
+// 最近一次拉到的容器列表(用于判断选中基准是否已在运行)
+let lastContainers = [];
+
+// 判断选中基准是否已有运行中的容器(容器名含基准名小写, 如 xben-001-24)
+function benchRunning(sel){
+  const key = (sel||'').toLowerCase();
+  return (lastContainers||[]).some(x => (x.name||'').toLowerCase().indexOf(key) !== -1);
+}
+
+// 根据选中的基准 + 当前日志归属, 决定日志区显示什么
+function updateLogForBench(){
+  const sel = $('bench').value;
+  const j = lastJob || {};
+  if(j.running){
+    // 正在跑: 显示实时输出(可能是别的基准, 但meta已标注)
+    $('log').textContent = j.output || '正在执行…';
+    return;
+  }
+  // 先看这个基准是否已有运行中的容器 —— 有的话说它已构建, 而不是"尚未构建"
+  if(benchRunning(sel)){
+    let msg = '✅ 基准 '+sel+' 已构建且正在运行，直接用上方「访问地址」打开靶机即可。';
+    if(j.output){
+      const who = (logBench && logBench !== sel)
+        ? '（注：以下日志是基准 '+logBench+' 的最近一次构建，非 '+sel+'）\n'
+        : '';
+      $('log').textContent = msg + '\n' + who + '──────── 最近构建日志 ────────\n' + j.output;
+    } else {
+      $('log').textContent = msg + '\n（无历史构建日志记录）';
+    }
+    return;
+  }
+  if(!j.output){
+    $('log').textContent = '基准 '+sel+' 尚未构建，点上方「🚀 生成靶机」开始。';
+    return;
+  }
+  if(logBench && logBench !== sel){
+    // 日志属于别的基准, 给出提示避免混淆
+    $('log').textContent = 'ℹ️ 下方是基准 '+logBench+' 的最近一次构建日志（当前选中 '+sel+' 尚未构建）。\n'
+      + '要构建 '+sel+'，点上方「🚀 生成靶机」。\n\n──────── 最近日志 ────────\n' + j.output;
+    return;
+  }
+  $('log').textContent = j.output;
+}
+
+$('btnRun').addEventListener('click', async ()=>{
+  if(busy) return;
+  const name = $('bench').value;
+  if(!confirm('生成 '+name+' 靶机？首次构建可能较慢。')) return;
+  const r = await (await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})})).json();
+  if(r.error) alert('❌ '+r.error);
+  else { busy=true; poll(); }
+});
+
+$('btnStop').addEventListener('click', async ()=>{
+  if(busy) return;
+  const name = $('bench').value;
+  if(!confirm('停止并移除 '+name+' 容器？')) return;
+  const r = await (await fetch('/api/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})})).json();
+  if(r.error) alert('❌ '+r.error);
+  else { busy=true; poll(); }
+});
+
+$('btnRefresh').addEventListener('click', ()=>poll(true));
+
+let timer=null;
+let lastJob=null;
+async function poll(manual){
+  const r = await (await fetch('/api/status')).json();
+  // 容器：每块用 === 分隔, 下方标各自的 URL (与访问地址一一对应)
+  const c = r.containers||[];
+  lastContainers = c;
+  if(!c.length){
+    $('clist').innerHTML = '无。';
+  } else {
+    const SEP = '══════════════════════════';
+    $('clist').innerHTML = c.map(x=>{
+      const urlHtml = x.url
+        ? '<a href="'+x.url+'" target="_blank">🔗 '+x.url+'</a>'
+        : '<span style="color:var(--mut)">'+(x.running ? '(无 Web 端口, 内部服务)' : '(未运行)')+'</span>';
+      return SEP
+        + '<br><b>'+x.name+'</b>'
+        + '<br><span style="color:'+(x.running?'var(--ok)':'var(--mut)')+'">'+x.status+'</span>'
+        + '<br>'+urlHtml;
+    }).join('<br>');
+  }
+  const u = r.urls||[];
+  $('urls').innerHTML = u.length
+    ? u.map(x=>`<a href="${x}" target="_blank">🔗 ${x}</a>`).join('')
+    : '暂无运行中的靶机。';
+  // job
+  const j = r.job||{};
+  lastJob = j;
+  if(j.bench) logBench = j.bench;
+  if(j.running){
+    busy = true;
+    updateLogForBench();
+    $('meta').innerHTML = '<b class="run">⏳ 执行中:</b> '+j.cmd;
+    $('btnRun').disabled = $('btnStop').disabled = true;
+    if(!timer) timer=setTimeout(poll, 2000);
+  } else {
+    if(busy){
+      busy=false;
+      clearTimeout(timer); timer=null;
+      const ok = j.code===0;
+      $('meta').innerHTML = ok
+        ? '<b class="ok">✅ 完成</b> — 靶机应已就绪，看上方访问地址。'
+        : '<b class="bad">❌ 失败 (code '+j.code+')</b> — 看下方日志排查。';
+    }
+    $('btnRun').disabled = $('btnStop').disabled = false;
+    if(manual) updateLogForBench();
+  }
+}
+
+loadBench().then(()=>poll(true));
+setInterval(()=>{ if(!busy) poll(); }, 8000);
+</script>
+</body>
+</html>

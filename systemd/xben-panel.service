@@ -1,0 +1,13 @@
+[Unit]
+Description=XBEN Target Panel
+After=network.target docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/opt/xben-panel/.env
+ExecStart=/usr/bin/python3 /opt/xben-panel/app.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
